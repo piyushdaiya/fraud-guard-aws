@@ -1,0 +1,62 @@
+version: '3.8'
+
+services:
+  redis:
+    image: redis:6.2-alpine
+    container_name: fraud-redis
+    ports:
+      - "6379:6379"
+    networks:
+      - fraud-net
+
+  # 1. Generates raw transactions -> Pushes to Redis List 'tx_stream'
+  traffic-gen:
+    build: .
+    container_name: fraud-traffic-gen
+    command: python src/data_gen/transaction_producer.py
+    depends_on:
+      - redis
+    environment:
+      - REDIS_HOST=redis
+    networks:
+      - fraud-net
+
+  # 2. Reads 'tx_stream' -> Calculates aggregates -> Pushes to 'inference_queue'
+  stream-processor:
+    build: .
+    container_name: fraud-processor
+    command: python src/features/stream_processor.py
+    depends_on:
+      - redis
+    environment:
+      - REDIS_HOST=redis
+    networks:
+      - fraud-net
+
+  # 3. Reads 'inference_queue' -> Predicts Fraud -> Writes logs to shared volume
+  inference-engine:
+    build: .
+    container_name: fraud-inference
+    command: python src/model/inference.py
+    depends_on:
+      - redis
+    environment:
+      - REDIS_HOST=redis
+    volumes:
+      - ./logs:/app/logs
+    networks:
+      - fraud-net
+
+  # 4. Reads logs -> Checks for Data Drift
+  drift-monitor:
+    build: .
+    container_name: fraud-monitor
+    command: python src/monitoring/drift_detector.py
+    volumes:
+      - ./logs:/app/logs
+    networks:
+      - fraud-net
+
+networks:
+  fraud-net:
+    driver: bridge
